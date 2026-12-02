@@ -1709,7 +1709,8 @@ async def ota_report(month: str, property_id: Optional[str] = None, _=Depends(ad
     if property_id:
         q["property_id"] = property_id
     bookings = await db.bookings.find(q).to_list(5000)
-    props = {str(p["_id"]): p["name"] for p in await db.properties.find({}, {"name": 1}).to_list(500)}
+    property_docs = await db.properties.find({}).to_list(500)
+    props = {str(p["_id"]): p["name"] for p in property_docs}
     rows: dict[str, dict] = {}
     for b in bookings:
         n = (date.fromisoformat(b["check_out"]) - date.fromisoformat(b["check_in"])).days
@@ -1740,8 +1741,13 @@ async def ota_report(month: str, property_id: Optional[str] = None, _=Depends(ad
         r["properties"] = [{"name": k, "gross": v} for k, v in sorted(r["properties"].items(), key=lambda x: -x[1])]
         result.append(r)
     result.sort(key=lambda x: -x["gross"])
+    # Use the same monthly settlement calculation as Home and owner statements.
+    statements = [await compute_settlement(p, month) for p in property_docs
+                  if not p.get("is_deleted") and (not property_id or str(p["_id"]) == property_id)]
     return {"month": month, "rows": result, "total_gross": sum(r["gross"] for r in result), "total_commission": sum(r["commission"] for r in result),
-            "total_bookings": sum(r["bookings"] for r in result)}
+            "total_bookings": sum(r["bookings"] for r in result),
+            "total_owner_payout": money(sum(s["owner_payout"] for s in statements)),
+            "total_britsmaid_earnings": money(sum(s["britsmaid_net"] for s in statements))}
 
 # ---------------------------------------------------------------- Owner reports
 class OwnerReportIn(BaseModel):
