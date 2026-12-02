@@ -73,11 +73,15 @@ async def main():
     await db.guest_ids.insert_many([{'_id':i,'booking_id':'0','guest_number':i,
         'storage_key':'synthetic-private-id','deleted':False,'retention_policy':'checkout-90-days'} for i in range(1,8)])
     await db.media.insert_one({'_id':'synthetic-media','is_deleted':False,'storage_path':'synthetic-only'})
+    staff_record = {'_id': 'synthetic-staff-pay', 'task_id': 'synthetic-job', 'amount_paise': 65025,
+                    'paid_paise': 60010, 'payments': [{'id': 'synthetic-payment', 'amount_paise': 60010}],
+                    'history': [{'action': 'approve'}], 'revision': 2}
+    await db.staff_payables.insert_one(staff_record)
     await db.booking_history.create_index('booking_id')
     for start in range(0, 50000, 500):
         await db.booking_history.insert_many([history_document(i) for i in range(start,start+500)])
     await asyncio.gather(*(db.bookings.find_one({'_id':i%84}) for i in range(40)))
-    immutable = {n:json_util.dumps(await db[n].find({}).sort('_id',1).to_list(100)) for n in ('bookings','guest_ids')}
+    immutable = {n:json_util.dumps(await db[n].find({}).sort('_id',1).to_list(100)) for n in ('bookings','guest_ids','staff_payables')}
     samples = []
     stages = []
     original_stage = backups.memory_stage
@@ -99,7 +103,7 @@ async def main():
                 with store.read('database/'+result['backup']+'.bmbak') as encrypted, tempfile.TemporaryFile() as plain:
                     unseal(encrypted, plain, os.environ['BACKUP_ENCRYPTION_KEY'])
                     plain.seek(0)
-                    total = history_count = ids = bookings_count = 0
+                    total = history_count = ids = bookings_count = staff_count = 0
                     with gzip.GzipFile(fileobj=plain, mode='rb') as zipped:
                         for line in zipped:
                             row = json_util.loads(line)
@@ -109,9 +113,12 @@ async def main():
                                 history_count += 1
                             if row['collection']=='guest_ids': ids += 1
                             if row['collection']=='bookings': bookings_count += 1
+                            if row['collection']=='staff_payables':
+                                assert row['document'] == staff_record
+                                staff_count += 1
                     snapshot = await db.backup_runs.find_one({'_id':result['backup']})
                     assert snapshot['records'] == total and snapshot['media_verified']
-                    assert history_count == 50000+cycle*1000 and bookings_count == 84 and ids == 7
+                    assert history_count == 50000+cycle*1000 and bookings_count == 84 and ids == 7 and staff_count == 1
                 for collection, original in immutable.items():
                     assert json_util.dumps(await db[collection].find({}).sort('_id',1).to_list(100)) == original
                 assert await db.booking_history.count_documents({}) == history_count

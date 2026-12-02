@@ -2,6 +2,7 @@
 import io
 import json
 import os
+from datetime import date
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -77,6 +78,30 @@ def main():
     assert content.startswith(b"\xff\xd8")
     assert call("/api/system/photo-retention", token=admin)["enabled"] is False
     call("/api/system/readiness", token=tokens["OWNER"], expected=403)
+    # Independent staff register with real Mongo and normal production middleware.
+    month = date.today().isoformat()[:7]
+    before = call('/api/reports/ota?month=' + month, token=admin)
+    supervisor = next(u for u in call('/api/users', token=admin) if u['email'] == os.environ['SUPERVISOR_EMAIL'])
+    body = dict(property_id=first['id'], date=date.today().isoformat(), task_type='ad_hoc',
+                assigned_to=supervisor['id'], request_key='synthetic-staff-task-0001')
+    job = call('/api/cleaning', 'POST', body, admin)
+    assert call('/api/cleaning', 'POST', body, admin)['id'] == job['id']
+    call('/api/cleaning/' + job['id'] + '/admin-action', 'POST', {'action':'complete', 'note':'Synthetic reviewed work'}, admin)
+    fee = dict(task_id=job['id'], worker_id=supervisor['id'], category='cleaner', amount='650.25',
+               reason='Synthetic per-job fee', request_key='synthetic-staff-fee-0001')
+    pay = call('/api/staff-payouts', 'POST', fee, admin)
+    assert call('/api/staff-payouts', 'POST', fee, admin)['id'] == pay['id']
+    approved = call('/api/staff-payouts/' + pay['id'] + '/action', 'POST', dict(action='approve', revision=pay['revision'],
+                    reason='Synthetic approval', request_key='synthetic-approve-0001'), admin)
+    payment = dict(action='payment', revision=approved['revision'], amount='600.10', paid_on=date.today().isoformat(),
+                   reason='Synthetic payment', request_key='synthetic-payment-0001')
+    paid = call('/api/staff-payouts/' + pay['id'] + '/action', 'POST', payment, admin)
+    assert paid['paid'] == 600.10 and paid['outstanding'] == 50.15
+    assert len(call('/api/staff-payouts/' + pay['id'] + '/action', 'POST', payment, admin)['payments']) == 1
+    call('/api/staff-payouts?month=' + month, token=tokens['SUPERVISOR'], expected=403)
+    call('/api/staff-payouts?month=' + month, token=tokens['OWNER'], expected=403)
+    assert before == call('/api/reports/ota?month=' + month, token=admin)
+    print('Staff payout staging passed: supervisor assignment, one fee/payment, exact paise, role isolation and unchanged Finance report.')
     print("Staging integration passed: four roles, property isolation, private upload/cover/ticket and cleanup disabled.")
 
 

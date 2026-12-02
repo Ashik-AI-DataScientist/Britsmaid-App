@@ -1125,6 +1125,10 @@ class CleaningIn(BaseModel):
     date: str
     assigned_to: Optional[str] = None
     notes: str = ""
+    task_type: Literal["in_stay", "ad_hoc"] = "ad_hoc"
+    linked_booking_id: Optional[str] = None
+    request_key: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{10,100}$")
+    _date = field_validator("date")(valid_date)
 
 
 class RoomMediaIn(BaseModel):
@@ -1155,10 +1159,12 @@ async def checked_cleaning(cid, user, writable=False):
     return c
 
 
-async def validate_assignee(uid, pid):
-    u = await db.users.find_one({"_id": oid(uid), "active": True, "role": "cleaner", "property_ids": pid})
+async def validate_assignee(uid, pid, task_id=None):
+    u = await db.users.find_one({"_id": oid(uid), "active": True, "role": {"$in": ["cleaner", "supervisor"]}, "property_ids": pid})
     if not u:
-        raise HTTPException(422, "Assign an active cleaner with access to this property")
+        raise HTTPException(422, "Assign an active cleaner or supervisor with access to this property")
+    if task_id and await db.staff_payables.find_one({"task_id": str(task_id), "category": "cleaner", "state": "approved", "worker_id": {"$ne": uid}}):
+        raise HTTPException(409, "This job has approved pay for another worker. Correct or cancel that pay before reassigning.")
 
 
 class ChecklistIn(BaseModel):
@@ -1202,7 +1208,7 @@ async def cleaning_admin_action(cid: str, body: CleaningAdminAction, user=Depend
             and last.get("assigned_to") == (body.assigned_to or c.get("assigned_to"))):
         return await get_cleaning(cid, user)
     if body.assigned_to:
-        await validate_assignee(body.assigned_to, c["property_id"])
+        await validate_assignee(body.assigned_to, c["property_id"], c["_id"])
     if body.action == "reassign" and not body.assigned_to:
         raise HTTPException(422, "Choose a cleaner")
     changes = {"status": "completed" if body.action == "complete" else "pending",
@@ -1230,10 +1236,10 @@ async def cleaning_admin_action(cid: str, body: CleaningAdminAction, user=Depend
 async def cleaning_team(user=Depends(staff_user)):
     if user["role"] not in ("admin", "supervisor"):
         raise HTTPException(403, "Supervisors only")
-    q = {"active": True, "role": "cleaner"}
+    q = {"active": True, "role": {"$in": ["cleaner", "supervisor"]}}
     if user["role"] == "supervisor":
         q["property_ids"] = {"$in": owner_pids(user)}
-    users = await db.users.find(q, {"name": 1, "property_ids": 1}).to_list(500)
+    users = await db.users.find(q, {"name": 1, "role": 1, "property_ids": 1}).to_list(500)
     return [out(u) for u in users]
 
 
@@ -1242,6 +1248,8 @@ async def review_cleaning(cid: str, body: ReviewIn, user=Depends(staff_user)):
     if user["role"] not in ("admin", "supervisor"):
         raise HTTPException(403, "Supervisor review required")
     c = await checked_cleaning(cid, user)
+    if user["role"] == "supervisor" and str(user["_id"]) in (c.get("assigned_to"), c.get("submitted_by")):
+        raise HTTPException(403, "Another supervisor or admin must review your work")
     if body.expected_revision is not None and body.expected_revision != c.get("revision", 0):
         raise HTTPException(409, "Cleaning evidence changed. Refresh before reviewing again.")
     if c["status"] != "awaiting_review":
@@ -1302,11 +1310,32 @@ async def create_cleaning(body: CleaningIn, _=Depends(admin_user)):
     if body.assigned_to:
         await validate_assignee(body.assigned_to, body.property_id)
     p = await db.properties.find_one({"_id": oid(body.property_id)})
-    if not p:
+    if not p or p.get("is_deleted"):
         raise HTTPException(404, "Property not found")
-    doc = body.model_dump()
+    if body.linked_booking_id:
+        b = await db.bookings.find_one({"_id": oid(body.linked_booking_id), "property_id": body.property_id, "status": "confirmed"})
+        if not b:
+            raise HTTPException(422, "Choose a confirmed booking for this property")
+        if body.task_type == "in_stay" and not b["check_in"] <= body.date < b["check_out"]:
+            raise HTTPException(422, "In-stay cleaning must be within the selected stay")
+    doc = body.model_dump(exclude={"request_key"})
+    if body.request_key:
+        doc["_id"] = ObjectId(hashlib.sha256(("manual-cleaning:" + body.request_key).encode()).hexdigest()[:24])
+        signature = hashlib.sha256(json.dumps(body.model_dump(exclude={"request_key"}), sort_keys=True).encode()).hexdigest()
+        old = await db.cleaning.find_one({"_id": doc["_id"]})
+        if old:
+            if old.get("create_fingerprint") != signature:
+                raise HTTPException(409, "Request already used for a different job")
+            return await enrich_cleaning(old)
+        doc["create_fingerprint"] = signature
     doc.update({"booking_id": None, "status": "pending", "rooms": [{"name": r, "before": [], "after": []} for r in p.get("rooms") or []], "created_at": now_iso()})
-    r = await db.cleaning.insert_one(doc)
+    try:
+        r = await db.cleaning.insert_one(doc)
+    except DuplicateKeyError:
+        old = await db.cleaning.find_one({"_id": doc["_id"]})
+        if not old or old.get("create_fingerprint") != doc.get("create_fingerprint"):
+            raise HTTPException(409, "Job changed. Refresh before saving")
+        return await enrich_cleaning(old)
     return await enrich_cleaning(await db.cleaning.find_one({"_id": r.inserted_id}))
 
 
@@ -1367,7 +1396,9 @@ async def update_cleaning(cid: str, body: CleaningUpdate, user=Depends(staff_use
     if "assigned_to" in changes and user["role"] not in ("admin", "supervisor"):
         raise HTTPException(403, "Only admins or supervisors can assign")
     if changes.get("assigned_to"):
-        await validate_assignee(changes["assigned_to"], c["property_id"])
+        await validate_assignee(changes["assigned_to"], c["property_id"], c["_id"])
+    if "assigned_to" in changes and not changes["assigned_to"] and await db.staff_payables.find_one({"task_id": cid, "category": "cleaner", "state": "approved"}):
+        raise HTTPException(409, "Correct or cancel approved pay before removing the worker")
     if changes.get("status") in ("completed", "awaiting_review"):
         if not c.get("rooms"):
             raise HTTPException(400, "Configure rooms before submitting cleaning")
@@ -2068,6 +2099,8 @@ register_insights(api, db, finance_user, check_pid, owner_pids, oid)
 from activity import Activity, ActivityMiddleware
 activity = Activity(db)
 activity.register(api, admin_user)
+from staff_payouts import register_staff_payouts
+register_staff_payouts(api, db, admin_user, oid, now_iso)
 app.include_router(api)
 app.add_middleware(ActivityMiddleware, activity=activity)
 from media_reference_guard import MediaReferenceGuard
@@ -2208,6 +2241,8 @@ async def startup():
     await db.user_sessions.create_index("expires_at", expireAfterSeconds=0)
     await db.revoked_sessions.create_index("expires_at", expireAfterSeconds=0)
     await db.payouts.create_index([("property_id", 1), ("month", 1)], unique=True)
+    await db.staff_payables.create_index([("category", 1), ("service_date", 1), ("property_id", 1), ("worker_id", 1)])
+    await db.staff_payables.create_index("task_id")
     await db.calendar_exports.create_index("token", unique=True)
     await db.bookings.create_index([("property_id", 1), ("ical_uid", 1)], unique=True, partialFilterExpression={"ical_uid": {"$type": "string"}})
     app.state.activity_task = asyncio.create_task(activity.loop())

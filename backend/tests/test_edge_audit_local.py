@@ -150,7 +150,7 @@ async def test_owner_report_and_dashboard_are_scoped(ctx):
 @pytest.mark.asyncio
 async def test_supervisor_sees_only_eligible_team_and_cleanings(ctx):
     r=await ctx['client'].get('/api/cleaning-team',headers=auth(ctx,'supervisor'))
-    assert r.status_code == 200 and [u['id'] for u in r.json()] == [str(ctx['users']['cleaner']['_id'])]
+    assert r.status_code == 200 and {u['id'] for u in r.json()} == {str(ctx['users'][role]['_id']) for role in ('cleaner', 'supervisor')}
     r=await ctx['client'].get('/api/cleaning',headers=auth(ctx,'supervisor'))
     assert r.status_code == 200 and [c['id'] for c in r.json()] == [ctx['cid']]
 
