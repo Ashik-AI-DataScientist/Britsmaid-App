@@ -9,6 +9,8 @@ import resource
 import secrets
 import shutil
 import sys
+import subprocess
+import re
 import tempfile
 import tracemalloc
 import urllib.request
@@ -34,6 +36,19 @@ def history_document(number):
               'amount':1250,'guests':5,'notes':'Synthetic retained history. '*12}
     return {'_id':number,'booking_id':str(number % 84),'actor_id':'calendar-sync',
             'at':'2026-11-27T20:30:00+00:00','before':before,'requested':dict(before)}
+
+
+def append_history(name, start, count):
+    """Isolate the synthetic bulk-data producer from the measured backup process."""
+    origin = urlsplit(os.environ.get('MONGO_URL', ''))
+    if (os.environ.get('APP_ENV') != 'staging' or origin.hostname != 'mongo'
+            or os.environ.get('DB_NAME') != 'britsmaid_staging'
+            or not re.fullmatch(r'britsmaid_staging_backup_[a-f0-9]{12}', name)
+            or not 50000 <= start <= 56000 or count != 1000):
+        raise RuntimeError('Refusing fixture growth outside the isolated staging database')
+    with MongoClient(os.environ['MONGO_URL'], maxPoolSize=2) as producer:
+        for batch in range(start, start + count, 500):
+            producer[name].booking_history.insert_many([history_document(i) for i in range(batch, batch + 500)])
 
 
 class DiskCloud:
@@ -97,7 +112,10 @@ async def main():
             for cycle in range(8):
                 if cycle:
                     start = 50000 + (cycle-1)*1000
-                    await db.booking_history.insert_many([history_document(i) for i in range(start,start+1000)])
+                    # Bulk-insert fixture allocation is not backup allocation. In the
+                    # former combined process, RSS grew before the backup started.
+                    # Keep dataset growth, but measure the actual backup/restore worker.
+                    subprocess.run([sys.executable, __file__, '--append-history', name, str(start), '1000'], check=True)
                 result = await service.run()
                 # Stream the full decrypted export and validate every retained history row.
                 with store.read('database/'+result['backup']+'.bmbak') as encrypted, tempfile.TemporaryFile() as plain:
@@ -150,4 +168,7 @@ async def main():
 
 
 if __name__ == '__main__':
-    asyncio.run(main())
+    if len(sys.argv) == 5 and sys.argv[1] == '--append-history':
+        append_history(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    else:
+        asyncio.run(main())
