@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   hosted-container:
-    if: github.head_ref == 'deploy/render-free' || startsWith(github.head_ref, 'security/') || startsWith(github.head_ref, 'production/') || startsWith(github.head_ref, 'fix/handover-')
+    if: github.head_ref == 'deploy/render-free' || startsWith(github.head_ref, 'security/') || startsWith(github.head_ref, 'production/') || startsWith(github.head_ref, 'fix/handover-') || startsWith(github.ref, 'refs/heads/production/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
