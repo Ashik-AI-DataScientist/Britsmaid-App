@@ -70,7 +70,7 @@ function OtaReport({ bottom }: { bottom: number }) {
           <View style={{ flexDirection: "row", gap: spacing.md }}>
             {[["Gross", inr(q.data.total_gross)], ["Commission", inr(q.data.total_commission)], ["Bookings", String(q.data.total_bookings)]].map(([l, v]) => (
               <Card key={l} style={{ flex: 1, minWidth: 0, padding: spacing.md }}>
-                <Txt v="caption">{l}</Txt>
+                <Txt v="caption" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{l}</Txt>
                 <Txt v="mono" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={{ fontSize: 16 }}>{v}</Txt>
               </Card>
             ))}
