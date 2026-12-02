@@ -69,9 +69,20 @@ function OtaReport({ bottom }: { bottom: number }) {
         <>
           <View style={{ flexDirection: "row", gap: spacing.md }}>
             {[["Gross", inr(q.data.total_gross)], ["Commission", inr(q.data.total_commission)], ["Bookings", String(q.data.total_bookings)]].map(([l, v]) => (
-              <Card key={l} style={{ flex: 1, padding: spacing.md }}>
-                <Txt v="caption">{l}</Txt>
-                <Txt v="mono" style={{ fontSize: 16 }}>{v}</Txt>
+              <Card key={l} style={{ flex: 1, minWidth: 0, padding: spacing.md }}>
+                <Txt v="caption" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{l}</Txt>
+                <Txt v="mono" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={{ fontSize: 16 }}>{v}</Txt>
+              </Card>
+            ))}
+          </View>
+          <View testID="ota-net-summary" style={{ flexDirection: "row", gap: spacing.md }}>
+            {[
+              ["Total Owner Payout", q.data.total_owner_payout, "ota-total-owner-payout"],
+              ["Total Britsmaid Earnings", q.data.total_britsmaid_earnings, "ota-total-britsmaid-earnings"],
+            ].map(([label, amount, id]) => (
+              <Card key={String(id)} testID={String(id)} style={{ flex: 1, minWidth: 0, padding: spacing.md, gap: spacing.xs }}>
+                <Txt v="caption">{String(label)}</Txt>
+                <Txt v="mono" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={{ fontSize: 18 }}>{inr(Number(amount))}</Txt>
               </Card>
             ))}
           </View>

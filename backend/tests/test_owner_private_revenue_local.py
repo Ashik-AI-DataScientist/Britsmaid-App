@@ -129,6 +129,9 @@ async def test_admin_dashboard_net_tiles_reconcile_after_expenses_and_tds(ctx,ex
     assert d['total_owner_payout']==expected_owner
     assert d['total_britsmaid_earnings']==1550-expense*3/4
     assert d['month_gross']==2334
+    finance = (await c.get('/api/reports/ota?month='+month, headers=auth(ctx))).json()
+    assert finance['total_owner_payout'] == expected_owner
+    assert finance['total_britsmaid_earnings'] == 1550-expense*3/4
     assert (await c.get('/api/dashboard',headers=auth(ctx,'owner'))).status_code==403
 
 
@@ -142,3 +145,42 @@ async def test_dashboard_net_totals_exclude_deleted_properties_and_include_loss_
     await ctx['db'].properties.update_one({'_id':ObjectId(ctx['p1'])},{'$set':{'is_deleted':True}})
     d=(await c.get('/api/dashboard',headers=auth(ctx))).json()
     assert d['total_owner_payout']==0 and d['total_britsmaid_earnings']==0
+
+
+@pytest.mark.asyncio
+async def test_finance_net_tiles_follow_month_and_property_without_changing_data(ctx):
+    from copy import deepcopy
+    await seed(ctx)
+    db, c = ctx['db'], ctx['client']
+    month = date.today().isoformat()[:7]
+    previous = server.shift_month(month, -1)
+    old = await db.bookings.find_one({'_id':ObjectId(ctx['bid'])})
+    prior = {**deepcopy(old), '_id':ObjectId(), 'check_in':previous+'-05','check_out':previous+'-07',
+             'amount':2000,'additional_revenue':[],'revenue_history':[]}
+    await db.bookings.insert_one(prior)
+    await db.expenses.insert_one(dict(property_id=ctx['p1'],month=previous,type='other',amount=400,
+        allocation={'owner_amount':100,'britsmaid_amount':300,'owner_percent':25,'britsmaid_percent':75},treatment='after_split'))
+    before = await db.bookings.find({}).to_list(None)
+    current = (await c.get('/api/reports/ota?month='+month,headers=auth(ctx))).json()
+    older = (await c.get('/api/reports/ota?month='+previous,headers=auth(ctx))).json()
+    assert (current['total_owner_payout'],current['total_britsmaid_earnings']) == (735,1550)
+    assert (older['total_owner_payout'],older['total_britsmaid_earnings']) == (1274,300)
+    assert older['total_gross'] == 2000 and older['total_bookings'] == 1
+    empty_property = (await c.get('/api/reports/ota?month='+previous+'&property_id='+ctx['p2'],headers=auth(ctx))).json()
+    assert empty_property['total_owner_payout'] == empty_property['total_britsmaid_earnings'] == 0
+    await db.properties.update_one({'_id':ObjectId(ctx['p1'])},{'$set':{'is_deleted':True}})
+    deleted = (await c.get('/api/reports/ota?month='+previous,headers=auth(ctx))).json()
+    assert deleted['total_owner_payout'] == deleted['total_britsmaid_earnings'] == 0
+    assert await db.bookings.find({}).to_list(None) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('month',['2026-00','2026-13','wrong','2026-12-01'])
+async def test_finance_net_month_validation(ctx, month):
+    assert (await ctx['client'].get('/api/reports/ota',params={'month':month},headers=auth(ctx))).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('role',['owner','cleaner','supervisor'])
+async def test_finance_net_tiles_remain_admin_only(ctx, role):
+    assert (await ctx['client'].get('/api/reports/ota?month=2026-11',headers=auth(ctx,role))).status_code == 403
