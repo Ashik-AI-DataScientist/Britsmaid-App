@@ -4,7 +4,8 @@ const React=require('../node_modules/react'),ts=require('../node_modules/typescr
 const compile=file=>ts.transpileModule(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;
 let states=[],index=0,role='admin',tree,fail=true,posts=[],queries=[],routes=[],saved=0;
 const hooks={...React,useState:value=>{const i=index++;if(!(i in states))states[i]=value;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v];},useRef:value=>{const i=index++;if(!(i in states))states[i]={current:value};return states[i];}};
-const workers=[{id:'c1',name:'Cleaner',role:'cleaner',property_ids:['p1']},{id:'s1',name:'Supervisor',role:'supervisor',property_ids:['p1']},{id:'other',name:'Wrong property',role:'cleaner',property_ids:['p2']}];
+const workers=[{id:'c1',name:'Cleaner',role:'cleaner',property_ids:['p1']},{id:'s1',name:'Supervisor',role:'supervisor',property_ids:['p1']},{id:'other',name:'Wrong property',role:'cleaner',property_ids:['p2']},
+ {id:'legacy',name:'Legacy no membership',role:'cleaner'}, {id:'null',name:'Null membership',role:'supervisor',property_ids:null}, {id:'string',name:'Invalid string membership',role:'cleaner',property_ids:'p1'}];
 const task={id:'task1',property_id:'p1',assigned_to:'s1',status:'completed'};
 const paid={id:'pay1',task_id:'task1',property_id:'p1',category:'cleaner',worker_id:'s1',worker_name:'Supervisor',state:'approved',status:'Part-paid',revision:2,amount:500.25,paid:100.10,outstanding:400.15,payments:[],history:[]};
 const mockApi={get:async()=>paid,post:async(url,body)=>{posts.push({url,body});if(fail)throw new Error('Lost reply');return{...paid,revision:3,paid:300.2,outstanding:200.05};}};
@@ -29,6 +30,7 @@ const reset=()=>{states=[];index=0;posts=[];routes=[];queries=[];};
  reset();role='owner';renderPay({task,category:'cleaner'});assert.equal(tree,null);assert.equal(queries[0].enabled,false);
  role='admin';reset();renderPay({task,category:'cleaner'});
  assert(chip('Supervisor (supervisor)'));assert(!chip('Cleaner (cleaner)'));assert(!chip('Wrong property (cleaner)'));
+ assert(!chip('Legacy no membership (cleaner)'));assert(!chip('Null membership (supervisor)'));assert(!chip('Invalid string membership (cleaner)'));
  assert(button('Save agreed pay').props.disabled);
  reset();renderPay({task,category:'supervisor'});assert(chip('Supervisor (supervisor)'));assert(!chip('Cleaner (cleaner)'));
  reset();renderPay({initial:paid,category:'cleaner',onSaved:()=>saved++});

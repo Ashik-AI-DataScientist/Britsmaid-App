@@ -52,7 +52,7 @@ export function StaffPayCard({ task, category, initial, onSaved }: { task?: any;
     {(!record || record.state === "draft") && task ? <>
       <Txt v="label">Worker</Txt>
       {staff.isLoading ? <Loading /> : staff.isError ? <ErrorState onRetry={staff.refetch} /> : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-        {(staff.data ?? []).filter(u => u.property_ids.includes(task.property_id) && (category === "supervisor" ? u.role === "supervisor" : u.id === task.assigned_to)).map(u =>
+        {(staff.data ?? []).filter(u => Array.isArray(u.property_ids) && u.property_ids.includes(task.property_id) && (category === "supervisor" ? u.role === "supervisor" : u.id === task.assigned_to)).map(u =>
           <Chip key={u.id} label={`${u.name} (${u.role})`} selected={worker === u.id} onPress={() => setWorker(u.id)} />)}
       </View>}
       <Input label="Agreed amount ₹ (0.00 for no payment)" value={amount} onChangeText={setAmount} keyboardType="decimal-pad" />
