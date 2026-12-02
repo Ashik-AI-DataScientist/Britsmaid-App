@@ -327,3 +327,15 @@ async def test_payment_date_validation(ctx, paid_on):
     row = await approved(ctx)
     r, _ = await act(ctx, row, 'payment', amount='1', paid_on=paid_on)
     assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_case_variants_cannot_create_duplicate_payables_or_hide_task_records(ctx):
+    first, body = await save(ctx)
+    assert first.status_code == 200
+    retry = await ctx['client'].post('/api/staff-payouts', headers=auth(ctx), json={**body,
+        'task_id': body['task_id'].upper(), 'worker_id': body['worker_id'].upper()})
+    assert retry.status_code == 200 and retry.json()['id'] == first.json()['id']
+    assert await ctx['db'].staff_payables.count_documents({}) == 1
+    records = await ctx['client'].get('/api/staff-payouts/task/' + ctx['cid'].upper(), headers=auth(ctx))
+    assert len(records.json()) == 1 and records.json()[0]['id'] == first.json()['id']

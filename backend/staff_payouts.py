@@ -25,6 +25,13 @@ class PayIn(MoneyInput):
     revision: int = Field(default=0, ge=0)
     request_key: str = Field(pattern=r'^[A-Za-z0-9_-]{10,100}$')
 
+    @field_validator('task_id', 'worker_id')
+    @classmethod
+    def canonical_id(cls, value):
+        if not ObjectId.is_valid(value):
+            raise ValueError('Choose a valid task or worker')
+        return str(ObjectId(value))
+
 
 class ActionIn(BaseModel):
     action: Literal['approve', 'adjust', 'cancel', 'restore', 'payment', 'reverse_payment']
@@ -154,7 +161,7 @@ def register_staff_payouts(api, db, admin_user, oid, now_iso):
     async def task_pay(cid: str, user=Depends(admin_user)):
         if not await db.cleaning.find_one({'_id': oid(cid)}):
             raise HTTPException(404, 'Cleaning job not found')
-        return [view(r) async for r in db.staff_payables.find({'task_id': cid})]
+        return [view(r) async for r in db.staff_payables.find({'task_id': str(oid(cid))})]
 
     @api.get('/staff-payouts/{pid}')
     async def detail(pid: str, user=Depends(admin_user)):
@@ -243,8 +250,7 @@ def register_staff_payouts(api, db, admin_user, oid, now_iso):
         query = {'category': category, 'service_date': {'$lt': end}}
         for key, value in [('property_id', property_id), ('worker_id', worker_id)]:
             if value:
-                oid(value)
-                query[key] = value
+                query[key] = str(oid(value))
         opening = accrued = payments = 0
         rows, count = [], 0
         async for row in db.staff_payables.find(query).sort([('service_date', -1), ('_id', 1)]):
