@@ -202,7 +202,90 @@ async def test_makemytrip_import_and_retry_use_same_booking(ctx, monkeypatch):
     prop = await ctx["db"].properties.find_one({"_id": ObjectId(ctx["p1"])})
     prop["ical_feeds"] = [{"ota": "MakeMyTrip", "url": "https://example.invalid/mmt.ics"}]
     assert (await server.sync_property(prop))[0]["added"] == 1
-    assert (await server.sync_property(prop))[0]["updated"] == 1
+    repeat = (await server.sync_property(prop))[0]
+    assert repeat["updated"] == 0 and repeat["unchanged"] == 1
     rows = await ctx["db"].bookings.find({"ota": "MakeMyTrip"}).to_list(None)
     assert len(rows) == 1 and rows[0]["source"] == "ical"
     assert await ctx["db"].cleaning.count_documents({"booking_id": str(rows[0]["_id"])}) == 1
+
+
+@pytest.mark.asyncio
+async def test_repeated_calendar_observations_preserve_booking_ids_history_and_work(ctx, monkeypatch):
+    start = date.today() + timedelta(days=10)
+    contents = ('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:stable-import\r\n'
+        f'DTSTART;VALUE=DATE:{start:%Y%m%d}\r\nDTEND;VALUE=DATE:{start+timedelta(days=2):%Y%m%d}\r\n'
+        'SUMMARY:Synthetic guest\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+    monkeypatch.setattr(server, 'fetch_calendar', lambda *a, **kw: contents)
+    prop = await ctx['db'].properties.find_one({'_id': ObjectId(ctx['p1'])})
+    prop['ical_feeds'] = [{'ota':'Airbnb','url':'https://example.invalid/stable.ics'}]
+    assert (await server.sync_property(prop))[0]['added'] == 1
+    booking = await ctx['db'].bookings.find_one({'source':'ical'})
+    bid = str(booking['_id'])
+    await ctx['db'].booking_history.insert_one({'booking_id':bid,'note':'Preserve historical evidence'})
+    await ctx['db'].guest_ids.insert_one({'booking_id':bid,'property_id':ctx['p1'],'storage_key':'synthetic-private','deleted':False})
+    await ctx['db'].cleaning.update_one({'booking_id':bid}, {'$set':{'status':'in_progress','review_notes':'Keep work'}})
+    before = {name: await ctx['db'][name].find({}).to_list(None) for name in ['bookings','booking_history','guest_ids','cleaning','reserved_nights']}
+    for _ in range(30):
+        result = (await server.sync_property(prop))[0]
+        assert result['ok'] and result['unchanged'] == 1 and result['updated'] == 0
+    for name, documents in before.items():
+        assert await ctx['db'][name].find({}).to_list(None) == documents, name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['name','dates','cancel','blocked','channel'])
+async def test_real_calendar_changes_are_recorded_once_then_stable(ctx, monkeypatch, change):
+    start = date.today() + timedelta(days=10)
+    def calendar(name='Synthetic', offset=0, status=''):
+        return ('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:changed-import\r\n'
+            f'DTSTART;VALUE=DATE:{start+timedelta(days=offset):%Y%m%d}\r\nDTEND;VALUE=DATE:{start+timedelta(days=2+offset):%Y%m%d}\r\n'
+            f'SUMMARY:{name}\r\n{status}END:VEVENT\r\nEND:VCALENDAR\r\n')
+    contents = calendar()
+    monkeypatch.setattr(server, 'fetch_calendar', lambda *a, **kw: contents)
+    prop = await ctx['db'].properties.find_one({'_id':ObjectId(ctx['p1'])})
+    prop['ical_feeds'] = [{'ota':'Airbnb','url':'https://example.invalid/change.ics'}]
+    await server.sync_property(prop)
+    if change == 'name': contents = calendar(name='Updated synthetic')
+    if change == 'dates': contents = calendar(offset=1)
+    if change == 'cancel': contents = calendar(status='STATUS:CANCELLED\r\n')
+    if change == 'blocked': contents = calendar(name='Not available')
+    if change == 'channel': prop['ical_feeds'][0]['ota'] = 'Booking.com'
+    assert (await server.sync_property(prop))[0]['updated'] == 1
+    b = await ctx['db'].bookings.find_one({'source':'ical'})
+    assert await ctx['db'].booking_history.count_documents({'booking_id':str(b['_id'])}) == 1
+    assert (await server.sync_property(prop))[0]['unchanged'] == 1
+    assert await ctx['db'].bookings.find_one({'_id':b['_id']}) == b
+    assert await ctx['db'].booking_history.count_documents({'booking_id':str(b['_id'])}) == 1
+
+
+@pytest.mark.asyncio
+async def test_removed_feeds_are_not_reenabled_or_imported(ctx, monkeypatch):
+    await ctx['db'].properties.update_many({}, {'$set':{'ical_feeds':[]}})
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Removed OTA feed must not be fetched')
+    monkeypatch.setattr(server, 'fetch_calendar', unexpected)
+    before = await ctx['db'].bookings.find({}).to_list(None)
+    status = await server.sync_all('auto')
+    assert status['properties'] == status['added'] == status['errors'] == 0
+    assert await ctx['db'].bookings.find({}).to_list(None) == before
+    assert await ctx['db'].booking_history.count_documents({}) == 0
+
+
+@pytest.mark.asyncio
+async def test_unchanged_legacy_import_updates_feed_identity_without_history(ctx, monkeypatch):
+    start = date.today() + timedelta(days=10)
+    content = ('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:legacy-identity\r\n'
+        f'DTSTART;VALUE=DATE:{start:%Y%m%d}\r\nDTEND;VALUE=DATE:{start+timedelta(days=2):%Y%m%d}\r\n'
+        'SUMMARY:Reserved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+    monkeypatch.setattr(server, 'fetch_calendar', lambda *a, **kw: content)
+    prop = await ctx['db'].properties.find_one({'_id':ObjectId(ctx['p1'])})
+    prop['ical_feeds'] = [{'ota':'Airbnb','url':'https://example.invalid/legacy.ics'}]
+    await server.sync_property(prop)
+    before = await ctx['db'].bookings.find_one({'source':'ical'})
+    await ctx['db'].bookings.update_one({'_id':before['_id']}, {
+        '$set':{'ical_uid':'legacy-identity'},'$unset':{'ical_feed_id':''}})
+    result = (await server.sync_property(prop))[0]
+    after = await ctx['db'].bookings.find_one({'_id':before['_id']})
+    assert result['unchanged'] == 1 and result['added'] == result['updated'] == 0
+    assert after == before
+    assert await ctx['db'].booking_history.count_documents({}) == 0

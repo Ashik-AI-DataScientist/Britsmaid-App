@@ -250,6 +250,34 @@ async def test_encrypted_database_backup_roundtrip_includes_invoices_not_session
 
 
 @pytest.mark.asyncio
+async def test_repeated_bounded_backups_preserve_all_history_and_guest_id_metadata(ctx, monkeypatch, caplog):
+    import logging
+    secret = 'synthetic-backup-encryption-key-2026!'
+    monkeypatch.setenv('BACKUP_ENCRYPTION_KEY', secret)
+    caplog.set_level(logging.INFO, logger='britsmaid.backups')
+    history = [{'_id':ObjectId(),'booking_id':ctx['bid'],'before':{'guest_name':'Synthetic private name','amount':n},
+        'requested':{'amount':n+1},'padding':'synthetic-history'*20} for n in range(1501)]
+    ids = [{'_id':ObjectId(),'booking_id':ctx['bid'],'guest_number':n,'storage_key':f'synthetic-private-{n}'} for n in range(1,8)]
+    await ctx['db'].booking_history.insert_many(history)
+    await ctx['db'].guest_ids.insert_many(ids)
+    store = MemoryBackups()
+    service = Backups(ctx['db'], store, lambda p:(b'synthetic-media','image/jpeg'))
+    for _ in range(8):
+        result = await service.run()
+        clear = io.BytesIO()
+        unseal(store.read('database/'+result['backup']+'.bmbak'), clear, secret)
+        rows = [json_util.loads(line) for line in gzip.decompress(clear.getvalue()).splitlines()]
+        assert [r['document'] for r in rows if r['collection']=='booking_history'] == history
+        assert [r['document'] for r in rows if r['collection']=='guest_ids'] == ids
+    assert await ctx['db'].booking_history.find({}).to_list(None) == history
+    assert await ctx['db'].guest_ids.find({}).to_list(None) == ids
+    assert await ctx['db'].backup_runs.count_documents({'database_verified':True,'media_verified':True}) == 7
+    assert len([k for k in store.objects if k.startswith('database/')]) == 7
+    assert 'stage=finished' in caplog.text and 'rss_kib=' in caplog.text
+    assert all(value not in caplog.text for value in [secret,'Synthetic private name','synthetic-private-1'])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["owner", "cleaner", "supervisor", "other_owner"])
 async def test_non_admin_cannot_manage_retention_mfa_or_backups(ctx, role):
     for path in ["/system/photo-retention", "/system/readiness", "/auth/mfa"]:
