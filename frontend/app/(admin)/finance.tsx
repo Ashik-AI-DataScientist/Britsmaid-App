@@ -1,12 +1,12 @@
 import React, { useState } from "react";
-import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { FlatList, Pressable, RefreshControl, ScrollView, View, useWindowDimensions } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, LinearTransition } from "react-native-reanimated";
 import { api } from "@/src/api";
 import { usesNativeTabs } from "@/src/navigation";
-import { Badge, Card, Empty, ErrorState, Icon, IconButton, Loading, Segmented, Txt } from "@/src/ui";
+import { Badge, Button, Card, Empty, ErrorState, Icon, IconButton, Loading, Segmented, Txt } from "@/src/ui";
 import { fmtDate, inr, monthLabel, otaColor, shiftMonth, thisMonth } from "@/src/format";
 import { radius, spacing, useTheme } from "@/src/theme";
 
@@ -58,6 +58,8 @@ function Invoices({ bottom }: { bottom: number }) {
 
 function OtaReport({ bottom }: { bottom: number }) {
   const { colors } = useTheme();
+  const narrow = useWindowDimensions().width < 400;
+  const money = (value: number) => "₹" + (value ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const [month, setMonth] = useState(thisMonth());
   const [open, setOpen] = useState<string | null>(null);
   const q = useQuery({ queryKey: ["ota-report", month], queryFn: () => api.get(`/reports/ota?month=${month}`) });
@@ -67,22 +69,23 @@ function OtaReport({ bottom }: { bottom: number }) {
       <MonthStepper month={month} setMonth={setMonth} />
       {q.isLoading ? <Loading label="Generating report..." /> : q.isError ? <ErrorState onRetry={q.refetch} /> : (
         <>
-          <View style={{ flexDirection: "row", gap: spacing.md }}>
-            {[["Gross", inr(q.data.total_gross)], ["Commission", inr(q.data.total_commission)], ["Bookings", String(q.data.total_bookings)]].map(([l, v]) => (
-              <Card key={l} style={{ flex: 1, minWidth: 0, padding: spacing.md }}>
-                <Txt v="caption" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{l}</Txt>
-                <Txt v="mono" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={{ fontSize: 16 }}>{v}</Txt>
+          <View testID="ota-gross-summary" style={{ flexDirection: narrow ? "column" : "row", gap: spacing.md }}>
+            {[["Gross", money(q.data.total_gross)], ["Commission", money(q.data.total_commission)]].map(([l, v]) => (
+              <Card key={l} testID={`ota-${String(l).toLowerCase()}`} style={{ flex: 1, minWidth: 0, padding: spacing.md }}>
+                <Txt v="caption">{l}</Txt>
+                <Txt v="mono" selectable style={{ fontSize: 18, flexShrink: 1 }}>{v}</Txt>
               </Card>
             ))}
           </View>
-          <View testID="ota-net-summary" style={{ flexDirection: "row", gap: spacing.md }}>
+          <Card testID="ota-bookings"><Txt v="caption">Bookings</Txt><Txt v="mono">{String(q.data.total_bookings)}</Txt></Card>
+          <View testID="ota-net-summary" style={{ flexDirection: narrow ? "column" : "row", gap: spacing.md }}>
             {[
               ["Total Owner Payout", q.data.total_owner_payout, "ota-total-owner-payout"],
               ["Total Britsmaid Earnings", q.data.total_britsmaid_earnings, "ota-total-britsmaid-earnings"],
             ].map(([label, amount, id]) => (
               <Card key={String(id)} testID={String(id)} style={{ flex: 1, minWidth: 0, padding: spacing.md, gap: spacing.xs }}>
                 <Txt v="caption">{String(label)}</Txt>
-                <Txt v="mono" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={{ fontSize: 18 }}>{inr(Number(amount))}</Txt>
+                <Txt v="mono" selectable style={{ fontSize: 18, flexShrink: 1 }}>{money(Number(amount))}</Txt>
               </Card>
             ))}
           </View>
@@ -172,6 +175,7 @@ export default function Finance() {
     <View style={{ flex: 1, backgroundColor: colors.surfaceSecondary }}>
       <View style={{ paddingTop: insets.top + spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.md, backgroundColor: colors.surface, gap: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.divider }}>
         <Txt v="title">Finance & Reports</Txt>
+        <Button testID="staff-payouts-link" title="Cleaner & supervisor payouts" variant="secondary" onPress={() => router.push("/staff/payouts")} />
         <Segmented testID="finance-tabs" value={tab} onChange={setTab} options={[{ value: "invoices", label: "Invoices" }, { value: "ota", label: "OTA reports" }, { value: "owners", label: "Owners" }, { value: "insights", label: "Insights" }]} />
       </View>
       {tab === "invoices" ? <Invoices bottom={bottomChrome} /> : tab === "ota" ? <OtaReport bottom={bottomChrome} />  : tab === "insights" ? <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: bottomChrome + 32 }}><RevenueInsights month={thisMonth()} /></ScrollView> : <Owners bottom={bottomChrome} />}

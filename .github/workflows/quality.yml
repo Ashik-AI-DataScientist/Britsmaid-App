@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   hosted-container:
-    if: github.head_ref == 'deploy/render-free' || startsWith(github.head_ref, 'security/') || startsWith(github.head_ref, 'production/') || startsWith(github.head_ref, 'fix/handover-')
+    if: github.head_ref == 'deploy/render-free' || startsWith(github.head_ref, 'security/') || startsWith(github.head_ref, 'production/') || startsWith(github.head_ref, 'fix/handover-') || startsWith(github.ref, 'refs/heads/production/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,9 +23,15 @@ jobs:
       - run: docker compose -f compose.staging.yml up --build --detach --wait --wait-timeout 240
       - run: docker compose -f compose.staging.yml exec -T app python staging_smoke.py
       - name: Profile default backup batches with synthetic history
-        run: docker compose -f compose.staging.yml exec -T app python staging_backup_memory.py --unbounded-baseline | tee backup-memory-baseline.log
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f compose.staging.yml exec -T app python staging_backup_memory.py --unbounded-baseline 2>&1 | tee backup-memory-baseline.log
       - name: Verify bounded backups with real Mongo under 512 MB
-        run: docker compose -f compose.staging.yml exec -T app python staging_backup_memory.py | tee backup-memory-bounded.log
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f compose.staging.yml exec -T app python staging_backup_memory.py 2>&1 | tee backup-memory-bounded.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -43,7 +49,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r backend/requirements-runtime.txt -r backend/requirements-test.txt
-      - run: python -m pytest backend/tests/test_owner_readonly_local.py backend/tests/test_uniform_reporting_local.py backend/tests/test_report_clarity_local.py backend/tests/test_flexible_expenses_local.py backend/tests/test_booking_finance_local.py backend/tests/test_branded_domain_local.py backend/tests/test_handover_local.py backend/tests/test_role_security_local.py backend/tests/test_edge_audit_local.py backend/tests/test_camera_training_local.py backend/tests/test_hosted_local.py backend/tests/test_property_photos_local.py backend/tests/test_calendar_photo_release_local.py backend/tests/test_free_security_local.py backend/tests/test_production_services_local.py backend/tests/test_production_load_local.py backend/tests/test_live_improvements_local.py backend/tests/test_owner_private_revenue_local.py backend/tests/test_invitation_fixes_local.py backend/tests/test_activity_details_local.py -q
+      - run: python -m pytest backend/tests/test_owner_readonly_local.py backend/tests/test_uniform_reporting_local.py backend/tests/test_report_clarity_local.py backend/tests/test_flexible_expenses_local.py backend/tests/test_booking_finance_local.py backend/tests/test_branded_domain_local.py backend/tests/test_handover_local.py backend/tests/test_role_security_local.py backend/tests/test_edge_audit_local.py backend/tests/test_camera_training_local.py backend/tests/test_hosted_local.py backend/tests/test_property_photos_local.py backend/tests/test_calendar_photo_release_local.py backend/tests/test_free_security_local.py backend/tests/test_production_services_local.py backend/tests/test_production_load_local.py backend/tests/test_live_improvements_local.py backend/tests/test_owner_private_revenue_local.py backend/tests/test_invitation_fixes_local.py backend/tests/test_activity_details_local.py backend/tests/test_staff_payouts_local.py -q
   frontend:
     runs-on: ubuntu-latest
     steps:

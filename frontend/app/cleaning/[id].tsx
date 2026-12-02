@@ -10,6 +10,7 @@ import { api } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { CaptureSheet } from "@/src/components/CaptureSheet";
 import { MediaThumb } from "@/src/components/MediaThumb";
+import { StaffPayCard } from "@/src/components/StaffPayCard";
 import { Badge, Button, Card, Chip, ErrorState, Header, Icon, Input, Loading, Txt, useToast } from "@/src/ui";
 import { fmtDate } from "@/src/format";
 import { radius, spacing, useTheme } from "@/src/theme";
@@ -25,6 +26,8 @@ export default function CleaningSession() {
   const canReview = isAdmin || user?.role === "supervisor";
   const q = useQuery({ queryKey: ["cleaning-session", id], queryFn: () => api.get(`/cleaning/${id}`) });
   const staff = useQuery({ queryKey: ["cleaning-team"], queryFn: () => api.get<any[]>("/cleaning-team"), enabled: canReview });
+  const pay = useQuery({ queryKey: ["task-pay", id], queryFn: () => api.get<any[]>(`/staff-payouts/task/${id}`), enabled: isAdmin });
+  const [supervisionPay, setSupervisionPay] = useState(false);
   const [target, setTarget] = useState<{ idx: number; phase: "before" | "after" } | null>(null);
   const [notes, setNotes] = useState<string | null>(null);
   const checklistBusy = useRef(false);
@@ -58,7 +61,7 @@ export default function CleaningSession() {
   const removeMedia = async (idx: number, phase: string, mid: string) => refresh(await api.del(`/cleaning/${id}/rooms/${idx}/media/${phase}/${mid}`));
   const assign = async (uid: string) => {
     refresh(await api.put(`/cleaning/${id}`, { assigned_to: uid }));
-    toast("Cleaner assigned");
+    toast("Worker assigned");
   };
   const complete = async () => {
     setSubmitting(true);
@@ -131,7 +134,7 @@ export default function CleaningSession() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surfaceSecondary }}>
-      <Header back title={c.property_name} subtitle={`Checkout cleaning · ${fmtDate(c.date)}`} right={<Badge testID="cleaning-status-badge" label={c.status === "completed" ? "Ready" : c.status === "awaiting_review" ? "Needs review" : c.status === "in_progress" ? "In progress" : "Pending"} tone={done ? "success" : "warning"} />} />
+      <Header back title={c.property_name} subtitle={`${c.task_type === "in_stay" ? "In-stay cleaning" : c.task_type === "ad_hoc" ? "Extra cleaning" : "Checkout cleaning"} · ${fmtDate(c.date)}`} right={<Badge testID="cleaning-status-badge" label={c.status === "completed" ? "Ready" : c.status === "awaiting_review" ? "Needs review" : c.status === "in_progress" ? "In progress" : "Pending"} tone={done ? "success" : "warning"} />} />
       <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: insets.bottom + (done ? spacing.xl : 100) }} refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={q.refetch} tintColor={colors.brandPrimary} />}>
         <Card style={{ gap: spacing.sm }}>
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
@@ -148,15 +151,15 @@ export default function CleaningSession() {
           <Button title={adminOptions ? "Close admin options" : "Admin: reopen, reassign or complete"} variant="secondary" onPress={() => { setAdminOptions(!adminOptions); setAdminAssignee(c.assigned_to ?? null); setAdminAction(c.status === "completed" ? "reopen" : "complete"); }} />
           {adminOptions ? <>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-              {([ ["reopen", "Reopen cleaning"], ["reassign", "Send to another cleaner"], ["complete", "Mark complete"] ] as const).map(([value, label]) => <Chip key={value} label={label} selected={adminAction === value} onPress={() => setAdminAction(value)} />)}
+              {([ ["reopen", "Reopen cleaning"], ["reassign", "Send to another worker"], ["complete", "Mark complete"] ] as const).map(([value, label]) => <Chip key={value} label={label} selected={adminAction === value} onPress={() => setAdminAction(value)} />)}
             </View>
             <Txt>{adminAction === "complete" ? "Complete this task even if photos, checklists or supervisor review are missing." : "Send this task back to To do. Previous photos and checklists stay in history; the cleaner starts a fresh round."}</Txt>
             {adminAction !== "complete" ? <>
-              <Txt v="label">Cleaner</Txt>
+              <Txt v="label">Worker</Txt>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-                {(staff.data ?? []).filter(u => (u.property_ids ?? []).includes(c.property_id)).map(u => <Chip key={u.id} label={u.name} selected={adminAssignee === u.id} onPress={() => setAdminAssignee(u.id)} />)}
+                {(staff.data ?? []).filter(u => (u.property_ids ?? []).includes(c.property_id)).map(u => <Chip key={u.id} label={`${u.name} (${u.role})`} selected={adminAssignee === u.id} onPress={() => setAdminAssignee(u.id)} />)}
               </View>
-              {!adminAssignee ? <Txt>No cleaner selected. Reopen keeps this task unassigned.</Txt> : null}
+              {!adminAssignee ? <Txt>No worker selected. The current assignment is retained when reopening.</Txt> : null}
             </> : null}
             <Input testID="cleaning-admin-note" label="Reason (required)" value={adminNote} onChangeText={setAdminNote} multiline />
             <Button title={c.photo_hold ? "Release photo retention hold" : "Keep photos for damage or review"} variant="secondary" disabled={submitting || !adminNote.trim()} onPress={async () => {
@@ -180,16 +183,17 @@ export default function CleaningSession() {
 
         {canReview && !done ? (
           <Card style={{ gap: spacing.sm }}>
-            <Txt v="label">Assign cleaner</Txt>
-            {staff.isLoading ? <Loading label="Loading cleaners..." /> : staff.isError ? <ErrorState message="Could not load cleaners" onRetry={staff.refetch} /> : !(staff.data ?? []).some((u: any) => (u.property_ids ?? []).includes(c.property_id)) ? <Txt>No cleaner has access to this property yet. Ask the admin to assign one.</Txt> : null}
+            <Txt v="label">Assign worker</Txt>
+            {staff.isLoading ? <Loading label="Loading workers..." /> : staff.isError ? <ErrorState message="Could not load workers" onRetry={staff.refetch} /> : !(staff.data ?? []).some((u: any) => (u.property_ids ?? []).includes(c.property_id)) ? <Txt>No cleaner or supervisor has access to this property yet. Ask the admin to assign one.</Txt> : null}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-              {(staff.data ?? []).filter((u) => (u.property_ids ?? []).includes(c.property_id)).map((u) => <Chip key={u.id} testID={`assign-${u.id}`} label={u.name} selected={c.assigned_to === u.id} onPress={() => assign(u.id).catch(e => toast(e.message, "error"))} />)}
+              {(staff.data ?? []).filter((u) => (u.property_ids ?? []).includes(c.property_id)).map((u) => <Chip key={u.id} testID={`assign-${u.id}`} label={`${u.name} (${u.role})`} selected={c.assigned_to === u.id} onPress={() => assign(u.id).catch(e => toast(e.message, "error"))} />)}
             </View>
           </Card>
         ) : null}
 
         {c.review_notes ? <Card><Txt v="label">Supervisor feedback</Txt><Txt>{c.review_notes}</Txt></Card> : null}
-        {canReview && c.status === "awaiting_review" ? (
+        {!isAdmin && user?.role === "supervisor" && c.status === "awaiting_review" && (user.id === c.assigned_to || user.id === c.submitted_by) ? <Card><Txt>Your work is awaiting review by another supervisor or admin.</Txt></Card> : null}
+        {canReview && c.status === "awaiting_review" && (isAdmin || (user?.id !== c.assigned_to && user?.id !== c.submitted_by)) ? (
           <Card style={{ gap: spacing.sm }}>
             <Input label="Review notes (required for rework)" value={notes ?? ""} onChangeText={setNotes} multiline />
             <Button title="Approve: ready for guest" onPress={() => review(true)} loading={submitting} />
@@ -233,6 +237,10 @@ export default function CleaningSession() {
         ) : c.notes ? (
           <Card><Txt v="label">Notes</Txt><Txt v="body">{c.notes}</Txt></Card>
         ) : null}
+        {isAdmin ? pay.isLoading ? <Loading /> : pay.isError ? <ErrorState message="Could not load staff pay" onRetry={pay.refetch} /> : <>
+          <StaffPayCard key={`cleaner-${pay.data?.find(p => p.category === "cleaner")?.revision ?? 'new'}`} task={c} category="cleaner" initial={pay.data?.find(p => p.category === "cleaner")} onSaved={() => { pay.refetch(); qc.invalidateQueries({ queryKey: ["staff-payouts"] }); }} />
+          {supervisionPay || pay.data?.some(p => p.category === "supervisor") ? <StaffPayCard key={`supervisor-${pay.data?.find(p => p.category === "supervisor")?.revision ?? 'new'}`} task={c} category="supervisor" initial={pay.data?.find(p => p.category === "supervisor")} onSaved={() => { pay.refetch(); qc.invalidateQueries({ queryKey: ["staff-payouts"] }); }} /> : <Button title="Add separate supervision fee" variant="secondary" onPress={() => setSupervisionPay(true)} />}
+        </> : null}
       </ScrollView>
       {!done ? (
         <View style={{ position: "absolute", left: spacing.lg, right: spacing.lg, bottom: insets.bottom + 16 }}>
