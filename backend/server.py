@@ -960,7 +960,7 @@ async def sync_property(p: dict) -> list:
             continue
         from service_lease import business_lease
         async with business_lease(db, seconds=300, wait_seconds=8):
-            added = updated = 0
+            added = updated = unchanged = 0
             conflicts = 0
             review_ids = set()
             feed_id = hashlib.sha256(f["url"].encode()).hexdigest()[:16]
@@ -995,7 +995,13 @@ async def sync_property(p: dict) -> list:
                            "status": "cancelled" if ev["cancelled"] else "blocked" if blocked else "confirmed"}
                 try:
                     body = BookingIn(**payload)
-                    if existing:
+                    if existing and all(existing.get(k) == payload.get(k) for k in
+                            ("guest_name", "ota", "check_in", "check_out", "status")):
+                        # A repeated availability observation is not a booking edit.
+                        # Feed UID migration below must still run for legacy imports.
+                        result = {"id": str(existing["_id"])}
+                        unchanged += 1
+                    elif existing:
                         result = await update_booking(str(existing["_id"]), body, worker)
                         updated += 1
                     else:
@@ -1027,7 +1033,7 @@ async def sync_property(p: dict) -> list:
                     review_ids.add(str(cached["_id"]))
             conflicts += len(review_ids)
             f["last_synced"] = now_iso()
-            report.append({"ota": f["ota"], "ok": not conflicts, "added": added, "updated": updated, "events": len(events), "conflicts": conflicts, **({"error": "Some events conflict with existing work or contain invalid dates. Review the calendar before retrying."} if conflicts else {})})
+            report.append({"ota": f["ota"], "ok": not conflicts, "added": added, "updated": updated, "unchanged": unchanged, "events": len(events), "conflicts": conflicts, **({"error": "Some events conflict with existing work or contain invalid dates. Review the calendar before retrying."} if conflicts else {})})
     await db.properties.update_one({"_id": p["_id"]}, {"$set": {"ical_feeds": feeds}})
     await issue_tracker.record("Calendar sync " + pid, any(not item["ok"] for item in report))
     return report

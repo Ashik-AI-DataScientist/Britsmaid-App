@@ -12,6 +12,7 @@ services:
       retries: 20
   app:
     build: .
+    mem_limit: 512m
     env_file: .env.staging.local
     environment:
       MONGO_URL: mongodb://mongo:27017

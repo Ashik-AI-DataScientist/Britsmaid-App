@@ -242,8 +242,9 @@ async def test_calendar_does_not_disclose_admin_id_notes_to_owner(ctx):
 
 @pytest.mark.asyncio
 async def test_calendar_feed_failure_and_recovery_create_notice(ctx,monkeypatch):
+    start = datetime.now(guest_ids.INDIA_TZ).date() + timedelta(days=10)
     class Feed:
-        text='BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:sample\nDTSTART;VALUE=DATE:20261201\nDTEND;VALUE=DATE:20261203\nSUMMARY:Sample stay\nEND:VEVENT\nEND:VCALENDAR'
+        text=f'BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:sample\nDTSTART;VALUE=DATE:{start:%Y%m%d}\nDTEND;VALUE=DATE:{start+timedelta(days=2):%Y%m%d}\nSUMMARY:Sample stay\nEND:VEVENT\nEND:VCALENDAR'
         def raise_for_status(self): pass
     p=await ctx['db'].properties.find_one({'_id':ObjectId(ctx['p1'])})
     p['ical_feeds']=[{'ota':'Other','url':'https://example.invalid/calendar'}]

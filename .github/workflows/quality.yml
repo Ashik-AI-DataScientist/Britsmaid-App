@@ -22,6 +22,15 @@ jobs:
           PY
       - run: docker compose -f compose.staging.yml up --build --detach --wait --wait-timeout 240
       - run: docker compose -f compose.staging.yml exec -T app python staging_smoke.py
+      - name: Profile default backup batches with synthetic history
+        run: docker compose -f compose.staging.yml exec -T app python staging_backup_memory.py --unbounded-baseline | tee backup-memory-baseline.log
+      - name: Verify bounded backups with real Mongo under 512 MB
+        run: docker compose -f compose.staging.yml exec -T app python staging_backup_memory.py | tee backup-memory-bounded.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staging-backup-memory
+          path: backup-memory-*.log
       - if: always()
         run: docker compose -f compose.staging.yml down
   backend:
