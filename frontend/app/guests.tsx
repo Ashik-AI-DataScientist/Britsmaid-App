@@ -27,9 +27,9 @@ export default function Guests() {
   const docs = useQuery({ queryKey: ["guest-ids", selected], queryFn: () => api.get<any[]>(`/guest-ids?booking_id=${selected}`), enabled: !!selected, refetchInterval: 15000 });
   const b = bookings.data?.find(item => item.id === selected);
   useEffect(() => () => { if (image && Platform.OS === "web") URL.revokeObjectURL(image); }, [image]);
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, refresh = true) => {
     setBusy(true);
-    try { await fn(); await Promise.all([bookings.refetch(), ...(selected ? [docs.refetch()] : [])]); }
+    try { await fn(); if (refresh) await Promise.all([bookings.refetch(), ...(selected ? [docs.refetch()] : [])]); }
     catch (e: any) { toast(e.message, "error"); }
     finally { setBusy(false); }
   };
@@ -61,11 +61,11 @@ export default function Guests() {
           <Txt v="subtitle">{b.guest_checked_in_at ? "Checked in" : `${b.verified_guests} of ${b.guests} IDs approved`}</Txt>
           {b.guest_checked_in_at ? <Txt>{new Date(b.guest_checked_in_at).toLocaleString()}</Txt> : null}
           {b.uploads_open !== false ? <>
-            <Button title="Get guest upload link" disabled={busy} onPress={() => run(invite)} />
+            <Button title="Get guest upload link" disabled={busy} onPress={() => run(invite, false)} />
             {invitation && invitation.bookingId === b.id ? <>
               <Text selectable style={{ overflowWrap: "anywhere" } as any}>{invitation.message}</Text>
               <Button title="Open upload form" onPress={() => Linking.openURL(invitation!.url)} />
-              <Button title="Share message & link" variant="secondary" onPress={() => run(async () => { await Share.share({ message: invitation!.message }); })} />
+              <Button title="Share message & link" variant="secondary" onPress={() => run(async () => { await Share.share({ message: invitation!.message }); }, false)} />
             </> : <Txt>Guests use the link to send their ID photos.</Txt>}
             {b.upload_expires_at ? <Txt v="caption">Upload link expires {new Date(b.upload_expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} (India time). Resending keeps the same link.</Txt> : null}
           </> : <Txt>The upload period has ended.</Txt>}
@@ -86,13 +86,13 @@ export default function Guests() {
             const url = URL.createObjectURL(blob), link = document.createElement('a');
             link.href = url; link.download = `guest-${d.guest_number}-id.jpg`; link.click();
             setTimeout(() => URL.revokeObjectURL(url), 60000);
-          })} /> : null}
+          }, false)} /> : null}
           <Button title="View ID" disabled={busy} onPress={() => run(async () => {
             setImage(null); setImageReady(false); setImageId(d.id);
             const blob = await authenticatedBlob(`/guest-ids/${d.id}/image`);
             if (Platform.OS === "web") setImage(URL.createObjectURL(blob));
             else { const reader = new FileReader(); reader.onload = () => setImage(String(reader.result)); reader.readAsDataURL(blob); }
-          })} />
+          }, false)} />
           {image && imageId === d.id ? <>
             <Image source={{ uri: image }} style={{ width: "100%", height: 320 }} resizeMode="contain" onLoad={() => setImageReady(true)} onError={() => { setImageReady(false); toast("Cannot display image. Try again.", "error"); }} />
             <Txt>{d.document_type.replace(/_/g, " ")} · {d.expires_on === "9999-12-31" ? "No expiry declared" : `Expires ${d.expires_on}`}</Txt>

@@ -54,5 +54,18 @@ function harness(file, props, hash='', fail=false) {
   upload.location.hash='#invite=upload-B';upload.dispatch('hashchange');await new Promise(r=>setImmediate(r));upload.render();
   finishUpload({id:'synthetic'});await new Promise(r=>setImmediate(r));upload.render();
   assert(upload.text().includes('NEW STAY'));assert(!upload.text().includes('Synthetic old guest'));assert.equal(upload.messages.length,0);
+  // Successful submission must not wait for a slow status refresh.
+  const fast=harness('app/guest-check-in.tsx',{},'#invite=smooth-upload');fast.render();await fast.flush();fast.render();
+  fast.nodes().find(n=>n.type==='Input'&&n.props.label==='Guest full name as shown on ID').props.onChangeText('Synthetic new guest');
+  fast.nodes().find(n=>n.type==='Pressable'&&n.props.accessibilityRole==='checkbox').props.onPress();fast.render();
+  let finishRefresh;
+  fast.respond(url=>url==='/guest/documents'?Promise.resolve({id:'new-id',status:'pending'}):new Promise(resolve=>finishRefresh=resolve));
+  await fast.nodes().find(n=>n.type==='input').props.onChange({target:{files:[new File(['synthetic'],'id.jpg',{type:'image/jpeg'})],value:'id.jpg'}});
+  await new Promise(r=>setImmediate(r));fast.render();
+  assert(fast.messages.includes('ID submitted. You can add the next guest.'));
+  assert(fast.text().includes('Synthetic new guest'));
+  assert(!fast.nodes().find(n=>n.type==='Button'&&n.props.title==='Refresh review status').props.disabled);
+  finishRefresh({...response('CURRENT STAY'),documents:[{guest_number:1,guest_name:'Synthetic new guest'}]});
+  await new Promise(r=>setImmediate(r));fast.render();
   console.log('PASS invitation flows: current-password verification, failed verification, creation sharing, member isolation, guest first open/reload/forward, effect replay and missing-link guidance');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -12,13 +12,15 @@ import boto3
 from botocore.config import Config
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import Response, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 register_heif_opener()
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 from guest_links import StableGuestLinks, upload_cutoff
+from guest_register import build_register, stay_query, MAX_STAYS, MAX_DOCUMENTS
 
 MAX_BYTES = 8 * 1024 * 1024
 INDIA_TZ = timezone(timedelta(hours=5, minutes=30))
@@ -123,15 +125,18 @@ def sanitise_image(data):
                 raise HTTPException(422, "Use a clear image up to 20 megapixels")
             image.load()
             output = io.BytesIO()
-            ImageOps.exif_transpose(image).convert("RGB").save(output, format="JPEG", quality=90)
+            with ImageOps.exif_transpose(image).convert("RGB") as clean:
+                clean.thumbnail((2400, 2400), Image.Resampling.LANCZOS, reducing_gap=3)
+                clean.save(output, format="JPEG", quality=85)
             return output.getvalue()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise HTTPException(422, "Invalid ID image")
 
 
-def sanitise_document(data, content_type):
+def sanitise_document(data, content_type, with_layout=False):
     if content_type != 'application/pdf':
-        return sanitise_image(data)
+        clean = sanitise_image(data)
+        return (clean, []) if with_layout else clean
     import pypdfium2 as pdfium
     try:
         with pdf_lock, pdfium.PdfDocument(data) as pdf:
@@ -149,15 +154,16 @@ def sanitise_document(data, content_type):
                 page.close()
                 images.append(image)
             canvas = Image.new('RGB', (max(image.width for image in images), sum(image.height for image in images)), 'white')
+            layout = [{'width': image.width, 'height': image.height} for image in images]
             offset = 0
             for image in images:
                 canvas.paste(image, (0, offset))
                 offset += image.height
                 image.close()
             output = io.BytesIO()
-            canvas.save(output, format='JPEG', quality=90)
+            canvas.save(output, format='JPEG', quality=85)
             canvas.close()
-            return output.getvalue()
+            return (output.getvalue(), layout) if with_layout else output.getvalue()
     except HTTPException:
         raise
     except Exception:
@@ -216,11 +222,19 @@ def register_guest_routes(api, db, admin_user, oid, now_iso, invitation_secret):
         earliest = (datetime.now(INDIA_TZ).date() - timedelta(days=1)).isoformat()
         query = {"_id": oid(booking_id)} if booking_id else {"status": "confirmed", "check_out": {"$gte": earliest}}
         bookings = await db.bookings.find(query).sort("check_in", 1).to_list(1000)
+        bids = [str(b['_id']) for b in bookings]
+        documents = await db.guest_ids.find({'booking_id': {'$in': bids}, 'status': 'verified',
+            'deleted': False, 'delete_after': {'$gt': now_iso()}},
+            {'booking_id': 1, 'guest_number': 1, 'expires_on': 1}).to_list(300000)
+        by_booking = {}
+        for d in documents:
+            by_booking.setdefault(d['booking_id'], []).append(d)
+        properties = await db.properties.find({'_id': {'$in': list({oid(b['property_id']) for b in bookings})}}, {'name': 1}).to_list(1000)
+        names = {str(p['_id']): p.get('name', 'Property') for p in properties}
         result = []
         for b in bookings:
             bid = str(b["_id"])
-            documents = await db.guest_ids.find({"booking_id": bid, "status": "verified", "deleted": False,
-                "delete_after": {"$gt": now_iso()}, "expires_on": {"$gte": b["check_out"]}}).to_list(300)
+            documents = [d for d in by_booking.get(bid, []) if d.get('expires_on', '') >= b['check_out']]
             required = set(range(1, b.get("guests", 1) + 1))
             verified = required.intersection(d.get("guest_number") for d in documents)
             uploads_open = b.get("status") == "confirmed" and upload_cutoff(b["check_out"]) > now_iso()
@@ -229,13 +243,64 @@ def register_guest_routes(api, db, admin_user, oid, now_iso, invitation_secret):
                       "Stay has ended" if b["check_out"] <= today else
                       "Check-in date has not arrived" if b["check_in"] > today else
                       "Every guest needs an approved, valid ID" if verified != required else "Ready for check-in")
-            prop = await db.properties.find_one({"_id": oid(b["property_id"])})
-            result.append({"id": bid, "property_name": prop.get("name", "Property") if prop else "Property",
+            result.append({"id": bid, "property_name": names.get(b['property_id'], 'Property'),
                 **{k: b.get(k) for k in ("guest_name", "check_in", "check_out", "guests", "guest_checked_in_at")},
                 "verified_guests": len(verified), "can_check_in": reason == "Ready for check-in", "check_in_reason": reason,
                 "admin_history": b.get("admin_history", []), "uploads_open": uploads_open,
                 "upload_expires_at": upload_cutoff(b["check_out"])})
         return result
+
+    async def register_data(pid, start, end):
+        prop = await db.properties.find_one({'_id': oid(pid), 'is_deleted': {'$ne': True}})
+        if not prop:
+            raise HTTPException(404, 'Property not found')
+        stays = await db.bookings.find(stay_query(pid, start, end)).sort('check_in', 1).to_list(MAX_STAYS + 1)
+        if len(stays) > MAX_STAYS:
+            raise HTTPException(422, 'More than 100 stays. Please select a shorter date range.')
+        docs = await db.guest_ids.find({'booking_id': {'$in': [str(b['_id']) for b in stays]}},
+            {'storage_key': 1, 'storage_bucket': 1, 'storage_version': 1, 'storage_provider': 1,
+             'booking_id': 1, 'guest_name': 1, 'guest_number': 1, 'document_type': 1,
+             'status': 1, 'active': 1, 'deleted': 1, 'delete_after': 1, 'reviewed_at': 1, 'image_pages': 1}).sort('guest_number', 1).to_list(MAX_DOCUMENTS + 1)
+        if len(docs) > MAX_DOCUMENTS:
+            raise HTTPException(422, 'More than 300 ID submissions. Please select a shorter date range.')
+        return prop, stays, docs
+
+    def available(doc):
+        return not doc.get('deleted', False) and doc.get('delete_after', '') > now_iso()
+
+    @api.get('/properties/{pid}/guest-register')
+    async def guest_register(pid: str, start: str, end: str, user=Depends(admin_user)):
+        prop, stays, docs = await register_data(pid, start, end)
+        return {'property_name': prop.get('name', 'Property'), 'stays': [
+            {'id': str(b['_id']), **{k: b.get(k) for k in ('guest_name', 'check_in', 'check_out', 'guests', 'guest_checked_in_at')},
+             'available_ids': sum(1 for d in docs if d['booking_id'] == str(b['_id']) and available(d) and d.get('active', True))}
+            for b in stays]}
+
+    @api.get('/properties/{pid}/guest-register.pdf')
+    async def guest_register_pdf(pid: str, start: str, end: str, user=Depends(admin_user)):
+        prop, stays, docs = await register_data(pid, start, end)
+        if not stays:
+            raise HTTPException(404, 'No stays in the selected date range')
+        await audit('export_requested', user['_id'], booking_id=None)
+        # Do not persist generated reports or put them in public object storage.
+        stream = await run_in_threadpool(build_register, prop, stays, docs, start, end,
+            datetime.now(INDIA_TZ).strftime('%d %b %Y %H:%M'), read_image, available)
+        try:
+            await db.guest_id_audit.insert_one({'action': 'export', 'actor_id': str(user['_id']),
+                'property_id': pid, 'start': start, 'end': end, 'booking_ids': [str(b['_id']) for b in stays],
+                'document_ids': [str(d['_id']) for d in docs if available(d)], 'at': now_iso()})
+        except BaseException:
+            stream.close()
+            raise
+        def chunks():
+            try:
+                while block := stream.read(65536):
+                    yield block
+            finally:
+                stream.close()
+        return StreamingResponse(chunks(), media_type='application/pdf', background=BackgroundTask(stream.close), headers={
+            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+            'Content-Disposition': f'attachment; filename="Britsmaid-guest-stays-{start}-{end}.pdf"'})
 
     @api.post("/bookings/{bid}/guest-link")
     async def invite(bid: str, body: GuestLinkInput | None = None, user=Depends(admin_user)):
@@ -345,7 +410,7 @@ def register_guest_routes(api, db, admin_user, oid, now_iso, invitation_secret):
             raise HTTPException(413, "ID image exceeds 8MB")
         if file.content_type not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf"):
             raise HTTPException(422, "Use JPEG, PNG, WebP, HEIC or PDF")
-        data = await run_in_threadpool(sanitise_document, data, file.content_type)
+        data, image_pages = await run_in_threadpool(sanitise_document, data, file.content_type, True)
         # A retained-but-expired record must not hold an invisible active slot.
         await db.guest_ids.update_many({"booking_id": link["booking_id"], "guest_number": guest_number,
             "active": True, "delete_after": {"$lte": now_iso()}}, {"$set": {"active": False}})
@@ -359,7 +424,7 @@ def register_guest_routes(api, db, admin_user, oid, now_iso, invitation_secret):
             raise HTTPException(409, "This guest already has an ID submitted. Refresh the guest list.")
         key = f"guest-ids/{uuid.uuid4()}.jpg"
         stored = await run_in_threadpool(store_image, key, data)
-        doc = {**stored, "booking_id": link["booking_id"], "property_id": b["property_id"],
+        doc = {**stored, "image_pages": image_pages, "booking_id": link["booking_id"], "property_id": b["property_id"],
                "retention_policy": "checkout-90-days", "submission_key": submission_key, "content_sha256": digest, "guest_name": guest_name.strip(), "document_type": document_type, "expires_on": expiry.isoformat(),
                "status": "pending", "guest_number": guest_number, "active": True, "deleted": False, "consented_at": now_iso(), "created_at": now_iso(),
                "delete_after": (datetime.combine(date.fromisoformat(b["check_out"]) + timedelta(days=90), datetime.min.time(), INDIA_TZ).astimezone(timezone.utc)).isoformat()}

@@ -18,6 +18,7 @@ node_modules/
 
 # Testing
 /coverage
+/output/pdf/
 
 # Next.js
 /.next/

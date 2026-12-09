@@ -48,15 +48,19 @@ export const api = {
   put: <T = any>(p: string, body?: unknown) => request<T>(p, { method: "PUT", body: body ?? {} }),
   del: <T = any>(p: string) => request<T>(p, { method: "DELETE" }),
 };
-export async function authenticatedBlob(path: string): Promise<Blob> {
+export async function authenticatedBlob(path: string, timeoutMs = 30000): Promise<Blob> {
   const blobAuth = token;
   const blobEpoch = authEpoch;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(BASE + path, { headers: blobAuth ? { Authorization: `Bearer ${blobAuth}` } : {}, credentials: "include", signal: controller.signal });
     if (blobEpoch !== authEpoch) throw new Error("Your session changed. Please open the document from the current account.");
-    if (!res.ok) { if (res.status === 401 && blobEpoch === authEpoch) onUnauthorized?.(); throw new Error("Could not open the document. Please try again."); }
+    if (!res.ok) {
+      if (res.status === 401 && blobEpoch === authEpoch) onUnauthorized?.();
+      const detail = await res.json().catch(() => null);
+      throw new Error(typeof detail?.detail === 'string' ? detail.detail : 'Could not open the document. Please try again.');
+    }
     const blob = await res.blob();
     if (blobEpoch !== authEpoch) throw new Error("Your session changed. Please open the document from the current account.");
     return blob;

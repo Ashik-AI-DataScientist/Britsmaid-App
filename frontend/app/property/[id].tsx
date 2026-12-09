@@ -99,6 +99,7 @@ export default function PropertyDetail() {
             </Card>
           ) : null}
 
+          {isAdmin ? <Button testID="property-guest-records" variant="secondary" title="Guest stay records" onPress={() => router.push(`/guest-records?property_id=${id}`)} /> : null}
           <ContactsCard p={v} />
 
           <Card>

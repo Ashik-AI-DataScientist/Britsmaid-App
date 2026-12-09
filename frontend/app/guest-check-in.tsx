@@ -27,9 +27,9 @@ export default function GuestCheckIn() {
   const statusRequest = useRef(0);
   const [waitingForPicker, setWaitingForPicker] = useState(false);
   useEffect(() => () => { attempt.current++; statusRequest.current++; activeToken.current = ""; }, []);
-  const loadToken = useCallback(async (invitationToken: string) => {
+  const loadToken = useCallback(async (invitationToken: string, quiet = false) => {
     const sequence = ++statusRequest.current;
-    setBusy(true);
+    if (!quiet) setBusy(true);
     try {
       const next = await request<any>("/guest/check-in", { authorization: invitationToken.trim() });
       if (sequence !== statusRequest.current || invitationToken !== activeToken.current) return;
@@ -37,8 +37,11 @@ export default function GuestCheckIn() {
       const available = Array.from({ length: next.guests }, (_, i) => i + 1).find(number =>
         !next.documents.some((d: any) => d.guest_number === number));
       setGuestNumber(previous => previous && !next.documents.some((d: any) => String(d.guest_number) === previous) ? previous : available ? String(available) : "");
-    } catch (e: any) { if (sequence === statusRequest.current && invitationToken === activeToken.current) { setStatus(null); setError(e.message); } }
-    finally { if (sequence === statusRequest.current && invitationToken === activeToken.current) setBusy(false); }
+    } catch (e: any) { if (sequence === statusRequest.current && invitationToken === activeToken.current) {
+      if (!quiet || e.status === 401 || e.status === 403) setStatus(null);
+      setError(e.message);
+    } }
+    finally { if (sequence === statusRequest.current && invitationToken === activeToken.current && !quiet) setBusy(false); }
   }, []);
   useEffect(() => {
     if (Platform.OS !== "web") return;
@@ -61,7 +64,7 @@ export default function GuestCheckIn() {
   const load = () => loadToken(token);
   useEffect(() => {
     if (!token) return;
-    const timer = setInterval(() => { if (!busy) loadToken(token); }, 15000);
+    const timer = setInterval(() => { if (!busy) loadToken(token, true); }, 15000);
     return () => clearInterval(timer);
   }, [token, busy, loadToken]);
   const uploadFile = async (file: File) => {
@@ -78,7 +81,12 @@ export default function GuestCheckIn() {
       form.append("document_type", kind); form.append("expires_on", expiry); form.append("consent", "true");
       await request("/guest/documents", { method: "POST", form, authorization: token.trim() });
       if (currentAttempt !== attempt.current) return;
-      submissionKey.current = ""; setName(""); setConsent(false); await loadToken(token);
+      submissionKey.current = ""; setName(""); setConsent(false);
+      setStatus((previous: any) => previous ? { ...previous, documents: [...previous.documents, { guest_number: Number(guestNumber), guest_name: name.trim() }] } : previous);
+      const nextSlot = Array.from({ length: status.guests }, (_, i) => i + 1).find(number =>
+        number !== Number(guestNumber) && !status.documents.some((d: any) => d.guest_number === number));
+      setGuestNumber(nextSlot ? String(nextSlot) : "");
+      void loadToken(token, true);
       if (currentAttempt === attempt.current) toast("ID submitted. You can add the next guest.");
     } catch (error: any) { if (currentAttempt === attempt.current) setUploadError(error.message); }
     finally { if (currentAttempt === attempt.current) { picking.current = false; setBusy(false); } }
@@ -118,7 +126,12 @@ export default function GuestCheckIn() {
       if (currentAttempt !== attempt.current) return;
       await request("/guest/documents", { method: "POST", form, authorization: token.trim() });
       if (currentAttempt !== attempt.current) return;
-      submissionKey.current = ""; setName(""); setConsent(false); await load();
+      submissionKey.current = ""; setName(""); setConsent(false);
+      setStatus((previous: any) => previous ? { ...previous, documents: [...previous.documents, { guest_number: Number(guestNumber), guest_name: name.trim() }] } : previous);
+      const nextSlot = Array.from({ length: status.guests }, (_, i) => i + 1).find(number =>
+        number !== Number(guestNumber) && !status.documents.some((d: any) => d.guest_number === number));
+      setGuestNumber(nextSlot ? String(nextSlot) : "");
+      void loadToken(token, true);
       if (currentAttempt === attempt.current) toast("ID submitted for admin review");
     } catch (e: any) { if (currentAttempt === attempt.current) { setUploadError(e.message || "The ID photo could not be submitted. Please try again."); toast(e.message, "error"); } }
     finally { if (currentAttempt === attempt.current) { picking.current = false; setWaitingForPicker(false); setBusy(false); } }
