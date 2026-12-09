@@ -18,6 +18,7 @@ node_modules/
 
 # Testing
 /coverage
+/output/pdf/
 
 # Next.js
 /.next/
@@ -100,3 +101,4 @@ frontend/preview-source.json
 frontend/android/
 frontend/ios/
 frontend/dist-android/
+.test-tmp/
