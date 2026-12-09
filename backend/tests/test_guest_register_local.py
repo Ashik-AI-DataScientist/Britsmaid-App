@@ -12,7 +12,7 @@ import pypdfium2 as pdfium
 
 from test_role_security_local import ctx, auth, invitation, upload_id, jpeg
 import guest_ids
-from guest_register import build_register, stay_query, export_lock
+from guest_register import build_register, stay_query, export_lock, report_image
 
 
 def pdf_text(data):
@@ -147,7 +147,9 @@ def test_pdf_template_tall_document_names_and_storage_failure():
     data=stream.read();stream.close()
     (out/'Britsmaid-Guest-Stay-Register-Sample.pdf').write_bytes(data)
     text=pdf_text(data)
-    assert 'Alex Sample' in text and 'Morgan Sample' in text and 'ID continued' in text and 'retention expired' in text
+    assert 'Alex Sample' in text and 'Morgan Sample' in text and 'ID continued' not in text and 'retention expired' in text
+    with pdfium.PdfDocument(data) as pdf:
+        assert len(pdf) == 4  # summary, stay, whole tall ID, unavailable ID
     def unavailable(d): raise HTTPException(503,'Private storage unavailable')
     with pytest.raises(HTTPException):
         build_register(prop,stays,docs,'2026-12-01','2026-12-31','now',unavailable,lambda d:True)
@@ -163,3 +165,99 @@ def test_pdf_template_tall_document_names_and_storage_failure():
 def test_leap_date_query():
     query = stay_query('p','2028-02-29','2028-03-01')
     assert query['check_out'] == {'$gt':'2028-02-29'}
+
+
+@pytest.mark.parametrize('size,layout', [
+    ((1000,3000), []),  # legacy tall image without page metadata
+    ((1000,3000), [{'width':1000,'height':1000}]*3),
+    ((3600,1600), []),  # landscape ID / sideways camera image
+    ((1600,3600), []),
+    ((1600,6400), [{'width':1600,'height':1600}]*4),
+])
+def test_every_complete_id_is_exactly_one_pdf_page(size, layout):
+    im = Image.new('RGB',size,'white')
+    draw = ImageDraw.Draw(im)
+    # Corner marks make visual/geometry checks sensitive to truncation.
+    for x,y,color in [(0,0,'red'),(size[0]-60,0,'green'),(0,size[1]-60,'blue'),(size[0]-60,size[1]-60,'black')]:
+        draw.rectangle((x,y,x+59,y+59),fill=color)
+    source=io.BytesIO();im.save(source,format='JPEG',quality=90)
+    doc={'booking_id':'one','guest_number':1,'guest_name':'SYNTHETIC complete ID','document_type':'national_id','status':'verified','image_pages':layout}
+    stays=[{'_id':'one','guest_name':'Synthetic stay','check_in':'2026-12-01','check_out':'2026-12-03','guests':1}]
+    stream=build_register({'name':'SYNTHETIC'},stays,[doc],'2026-12-01','2026-12-03','test',lambda d:source.getvalue(),lambda d:True)
+    data=stream.read();stream.close()
+    with pdfium.PdfDocument(data) as pdf:
+        assert len(pdf)==3, 'One ID must never create continuation pages'
+        assert 'ID continued' not in pdf_text(data)
+        page=pdf[2]
+        width,height=page.get_size()
+        assert (width>height)==(size[0]>size[1])
+        images=[obj for obj in page.get_objects() if isinstance(obj,pdfium.PdfImage)]
+        assert len(images)==2  # logo and the entire single ID
+        left,bottom,right,top=images[-1].get_bounds()
+        assert left>=41 and right<=width-41 and bottom>=59 and top<=height-108
+        assert abs((right-left)/(top-bottom)-size[0]/size[1])<0.001
+    assert b'/DCTDecode' in data, 'IDs must embed JPEG bytes, not inflated raw RGB'
+
+
+def test_noisy_camera_ids_compress_without_modifying_source():
+    # Camera grain is poorly compressed by PDF Flate; reproduce the former bloat.
+    im=Image.effect_noise((2400,1800),65).convert('RGB')
+    draw=ImageDraw.Draw(im)
+    draw.rectangle((100,100,2300,1000),fill='white')
+    draw.text((180,300),'SYNTHETIC ID - NOT REAL',font_size=100,fill='black')
+    b=io.BytesIO();im.save(b,format='JPEG',quality=90);source=b.getvalue()
+    original_hash=__import__('hashlib').sha256(source).hexdigest()
+    stays=[{'_id':'s','guest_name':'SYNTHETIC stay','check_in':'2026-12-01','check_out':'2026-12-03','guests':5}]
+    docs=[{'booking_id':'s','guest_number':n,'guest_name':f'SYNTHETIC Guest {n}','document_type':'national_id','status':'pending'} for n in range(1,6)]
+    stream=build_register({'name':'SYNTHETIC size test'},stays,docs,'2026-12-01','2026-12-03','test',lambda d:source,lambda d:True)
+    data=stream.read();stream.close()
+    assert __import__('hashlib').sha256(source).hexdigest()==original_hash
+    assert len(data)<len(source)*1.8+100000  # repeated identical JPEG is reused by PDF
+    assert len(data)<2*1024**2
+    out=Path(__file__).resolve().parents[2]/'output/pdf'
+    out.mkdir(parents=True,exist_ok=True)
+    (out/'Britsmaid-Compact-IDs-Preview.pdf').write_bytes(data)
+    print(f'Five noisy ID copies: {len(data)} PDF bytes from {len(source)}-byte source')
+    with pdfium.PdfDocument(data) as pdf:
+        assert len(pdf)==7
+
+
+def test_export_compression_handles_bad_images_and_releases_resources():
+    with pytest.raises(HTTPException) as e:
+        report_image(b'not an image')
+    assert e.value.status_code==422
+
+
+def test_different_camera_ids_are_compact_and_all_retained():
+    sources=[]
+    for n in range(5):
+        image=Image.effect_noise((1800,2400),50).convert('RGB')
+        draw=ImageDraw.Draw(image)
+        draw.rectangle((80,80,1720,1200),fill='white',outline='navy',width=8)
+        draw.text((140,300),f'SYNTHETIC GUEST {n+1}',font_size=100,fill='black')
+        draw.text((140,500),'NOT A REAL ID',font_size=100,fill='black')
+        for row,text in enumerate(['Full name: Synthetic sample person',
+                                   'Reference: INVALID TEST DOCUMENT',
+                                   'Address: Sample address for layout testing only',
+                                   'Small text must remain readable in the PDF']):
+            draw.text((140,720+row*80),text,font_size=32,fill='black')
+        b=io.BytesIO();image.save(b,format='JPEG',quality=90);sources.append(b.getvalue())
+    docs=[{'booking_id':'s','guest_number':n+1,'guest_name':f'SYNTHETIC Guest {n+1}',
+           'document_type':'national_id','status':'pending'} for n in range(5)]
+    stays=[{'_id':'s','guest_name':'SYNTHETIC stay','check_in':'2026-12-01','check_out':'2026-12-03','guests':5}]
+    stream=build_register({'name':'SYNTHETIC unique IDs'},stays,docs,'2026-12-01','2026-12-03','test',
+                          lambda d:sources[d['guest_number']-1],lambda d:True)
+    data=stream.read();stream.close()
+    assert len(data)<sum(map(len,sources))*1.2
+    with pdfium.PdfDocument(data) as pdf:
+        assert len(pdf)==7
+        for n in range(5):
+            page=pdf[n+2]
+            textpage=page.get_textpage()
+            try: assert f'SYNTHETIC Guest {n+1}' in textpage.get_text_range()
+            finally: textpage.close()
+            assert len([o for o in page.get_objects() if isinstance(o,pdfium.PdfImage)])==2
+    out=Path(__file__).resolve().parents[2]/'output/pdf'
+    out.mkdir(parents=True,exist_ok=True)
+    (out/'Britsmaid-Five-Complete-IDs-Preview.pdf').write_bytes(data)
+    print(f'Five different IDs: {len(data)} PDF bytes; {sum(map(len,sources))} source JPEG bytes')

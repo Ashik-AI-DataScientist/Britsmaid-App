@@ -8,7 +8,9 @@ Both new endpoints require admin authorization. Owners and staff cannot list or 
 
 PDFs are generated in a private temporary file, streamed with no-store headers and removed on completion. The client rejects responses after an account change. Limits are 100 stays, 300 ID submissions, one concurrent generator, 16 MB aggregate source image data, 48 MB finished PDF and a 90-second processing deadline checked between images. A blocking storage read can still consume its configured timeout. Limits return a request to narrow the range, never a silently truncated report. Storage read failures fail the export instead of omitting an available ID.
 
-New multi-page PDF uploads retain page-dimension metadata so exports can print original page boundaries. Older tall composites without this metadata use overlapping slices to avoid losing text at page breaks.
+Each uploaded ID is fitted in full onto exactly one dedicated PDF page, including legacy tall images and multi-page composites. Wide IDs use landscape A4; other IDs use portrait A4. Images preserve their proportions and are never sliced or cropped across pages. Stay summaries remain separate from the ID pages.
+
+Export copies are bounded to 1800 x 2600 pixels and JPEG quality 82, embedded as compressed JPEG/DCT bytes. If a copy still exceeds 750 KiB, one further pass bounds it to 1440 x 2100 at quality 78. There is no repeated quality-reduction loop. This avoids the former decoded-RGB/Flate image inflation. Private stored originals and the guest upload process are unchanged by this PDF-only correction. Regenerate previously downloaded PDFs to receive the corrected layout and compression.
 
 ## Responsiveness
 

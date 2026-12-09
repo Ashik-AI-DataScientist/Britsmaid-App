@@ -8,9 +8,9 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from fastapi import HTTPException
-from PIL import Image
+from PIL import Image, ImageOps, UnidentifiedImageError
 from reportlab.lib.colors import HexColor
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
@@ -22,6 +22,36 @@ export_lock = threading.Lock()
 ASSETS = Path(__file__).with_name('report_assets')
 MAX_STAYS = 100
 MAX_DOCUMENTS = 300
+
+
+def report_image(data):
+    """Export-only JPEG: retain the complete ID and pass DCT bytes to ReportLab.
+
+    Passing a decoded PIL image makes ReportLab Flate-encode RGB pixels, which
+    can turn a small camera JPEG into several megabytes in the finished PDF.
+    Stored documents are never changed by this export conversion.
+    """
+    try:
+        with Image.open(io.BytesIO(data)) as original:
+            if original.width * original.height > 20_000_000:
+                raise HTTPException(422, 'ID image is too large to export safely')
+            ImageOps.exif_transpose(original, in_place=True)
+            original.thumbnail((1800, 2600), Image.Resampling.LANCZOS, reducing_gap=3)
+            with original.convert('RGB') as image:
+                encoded = io.BytesIO()
+                image.save(encoded, format='JPEG', quality=82)
+                # Camera grain can still produce large JPEGs. Use one bounded
+                # extra export-only pass; never loop down to illegible quality.
+                if encoded.tell() > 750 * 1024:
+                    encoded.close()
+                    image.thumbnail((1440, 2100), Image.Resampling.LANCZOS, reducing_gap=3)
+                    encoded = io.BytesIO()
+                    image.save(encoded, format='JPEG', quality=78)
+                dimensions = image.size
+                encoded.seek(0)
+                return encoded, dimensions
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(422, 'An ID image could not be opened for export') from None
 
 
 def stay_query(property_id, start, end):
@@ -95,6 +125,8 @@ def build_register(prop, stays, documents, start, end, generated, read_image, av
             bid = str(stay['_id'])
             label = 'Stay ' + str(index) + ' | ' + bid
             canvas.showPage()
+            width, height = A4
+            canvas.setPageSize(A4)
             page(label)
             line(f'STAY {index} - {stay.get("guest_name") or "Guest"}', 16)
             line(f'Booking reference: {bid}')
@@ -107,11 +139,25 @@ def build_register(prop, stays, documents, start, end, generated, read_image, av
             missing = [str(n) for n in range(1, stay.get('guests', 1) + 1) if n not in slots]
             if missing:
                 line('No current ID submission for guest slot(s): ' + ', '.join(missing))
-            for doc_index, doc in enumerate(own):
-                # A new page for each submission keeps identity and image together.
-                if doc_index:
-                    canvas.showPage()
-                    page(label)
+            for doc in own:
+                encoded = None
+                dimensions = None
+                if available(doc):
+                    if time.monotonic() - started > 90:
+                        raise HTTPException(503, 'Report took too long. Please select a shorter date range.')
+                    # Fail rather than silently omit a retained ID on storage error.
+                    data = read_image(doc)
+                    total_bytes += len(data)
+                    if total_bytes > 16 * 1024**2:
+                        raise HTTPException(422, 'Report contains too many large IDs. Please select a shorter date range.')
+                    encoded, dimensions = report_image(data)
+                # Each uploaded ID, including a multi-page composite, gets exactly
+                # one sheet. Never crop, slice, or continue an ID on another page.
+                canvas.showPage()
+                page_size = landscape(A4) if dimensions and dimensions[0] > dimensions[1] else A4
+                width, height = page_size
+                canvas.setPageSize(page_size)
+                page(label)
                 caption = f'Guest {doc.get("guest_number", "?")} - {doc.get("guest_name") or "Name unavailable"}'
                 line(caption, 15)
                 line(f'{stay["check_in"]} to {stay["check_out"]} | {stay.get("guest_name") or "Guest"}')
@@ -121,41 +167,17 @@ def build_register(prop, stays, documents, start, end, generated, read_image, av
                     line('Previous submission - not the current guest ID')
                 if doc.get('reviewed_at'):
                     line('Reviewed: ' + str(doc['reviewed_at']))
-                if not available(doc):
+                if encoded is None:
                     line('ID unavailable - deleted or retention expired.')
                     continue
-                if time.monotonic() - started > 90:
-                    raise HTTPException(503, 'Report took too long. Please select a shorter date range.')
-                # Fail the whole export on storage errors; never silently omit an available ID.
-                data = read_image(doc)
-                total_bytes += len(data)
-                if total_bytes > 16 * 1024**2:
-                    raise HTTPException(422, 'Report contains too many large IDs. Please select a shorter date range.')
-                with Image.open(io.BytesIO(data)) as image:
-                    image.load()
-                    printable_width = width - margin * 2
-                    layout = doc.get('image_pages') or []
-                    if layout and sum(p['height'] for p in layout) == image.height:
-                        pieces = []
-                        top = 0
-                        for p in layout:
-                            pieces.append((top, top + p['height'], p['width']))
-                            top += p['height']
-                    else:
-                        # Old tall composites lack page boundaries. Overlap the cuts
-                        # so text crossing a boundary remains legible on the next page.
-                        span = max(100, int((y - 60) * image.width / printable_width))
-                        pieces = [(max(0, top - 40) if top else 0, min(image.height, top + span), image.width)
-                                  for top in range(0, image.height, span)]
-                    for piece_index, (top, bottom, source_width) in enumerate(pieces):
-                        if piece_index:
-                            canvas.showPage()
-                            page(label)
-                            line(caption + ' - ID continued', 13)
-                        with image.crop((0, top, source_width, bottom)) as piece:
-                            scale = min(printable_width / source_width, (y - 60) / (bottom - top))
-                            draw_width, draw_height = source_width * scale, (bottom - top) * scale
-                            canvas.drawImage(ImageReader(piece), margin, y - draw_height, draw_width, draw_height)
+                try:
+                    source_width, source_height = dimensions
+                    scale = min((width - margin * 2) / source_width, (y - 60) / source_height)
+                    draw_width, draw_height = source_width * scale, source_height * scale
+                    canvas.drawImage(ImageReader(encoded), (width - draw_width) / 2,
+                                     y - draw_height, draw_width, draw_height)
+                finally:
+                    encoded.close()
                 if target.tell() > 48 * 1024**2:
                     raise HTTPException(422, 'Report is too large. Please select a shorter date range.')
         canvas.save()
